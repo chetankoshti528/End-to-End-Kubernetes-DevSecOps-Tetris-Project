@@ -1,39 +1,59 @@
 pipeline {
     agent any
+
     tools {
         nodejs 'nodejs'
     }
-    environment  {
-        SCANNER_HOME=tool 'sonar-scanner'
+
+    environment {
+        SCANNER_HOME = tool 'sonar-scanner'
     }
+
     stages {
+
         stage('Cleaning Workspace') {
             steps {
                 cleanWs()
             }
         }
+
         stage('Checkout from Git') {
             steps {
-                git branch: 'master', url: 'https://github.com/chetankoshti528/End-to-End-Kubernetes-DevSecOps-Tetris-Project.git'
+                git branch: 'master',
+                    url: 'https://github.com/chetankoshti528/End-to-End-Kubernetes-DevSecOps-Tetris-Project.git'
             }
         }
-        stage('Sonarqube Analysis') {
+
+        stage('SonarQube Analysis') {
             steps {
                 dir('Tetris-V2') {
                     withSonarQubeEnv('sonar-server') {
-                        sh ''' $SCANNER_HOME/bin/sonar-scanner -Dsonar.projectName=Tetris \
-                        -Dsonar.projectKey=Tetris '''
+                        sh '''
+                            $SCANNER_HOME/bin/sonar-scanner \
+                            -Dsonar.projectName=Tetris-V2 \
+                            -Dsonar.projectKey=Tetris-V2
+                        '''
                     }
                 }
             }
         }
+
         stage('Quality Check') {
             steps {
-                script {
-                    waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
+                timeout(time: 10, unit: 'MINUTES') {
+                    script {
+                        def qg = waitForQualityGate()
+
+                        echo "Quality Gate Status: ${qg.status}"
+
+                        if (qg.status != 'OK') {
+                            error "Quality Gate Failed: ${qg.status}"
+                        }
+                    }
                 }
             }
         }
+
         stage('Installing Dependencies') {
             steps {
                 dir('Tetris-V2') {
@@ -41,14 +61,18 @@ pipeline {
                 }
             }
         }
+
         stage('OWASP Dependency-Check Scan') {
             steps {
                 dir('Tetris-V2') {
-                    dependencyCheck additionalArguments: '--scan ./ --disableYarnAudit --disableNodeAudit', odcInstallation: 'DP-Check'
+                    dependencyCheck additionalArguments: '--scan ./ --disableYarnAudit --disableNodeAudit',
+                    odcInstallation: 'DP-Check'
+
                     dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
                 }
             }
         }
+
         stage('Trivy File Scan') {
             steps {
                 dir('Tetris-V2') {
@@ -56,57 +80,77 @@ pipeline {
                 }
             }
         }
-        stage("Docker Image Build") {
+
+        stage('Docker Image Build') {
             steps {
                 script {
                     dir('Tetris-V2') {
-                        withDockerRegistry(credentialsId: 'docker') {
-                            sh 'docker system prune -f'
-                            sh 'docker build -t tetrisv1 .'
-                        }
+                        sh 'docker system prune -f'
+
+                        sh 'docker build -t chetankoshti528/tetrisv2:latest .'
                     }
                 }
             }
         }
-        stage("Docker Image Pushing") {
+
+        stage('Docker Image Pushing') {
             steps {
                 script {
-                    withDockerRegistry(credentialsId: 'docker', toolName: 'docker') {
-                        sh 'docker tag tetrisv1 avian19/tetrisv1:${BUILD_NUMBER}'
-                        sh 'docker push avian19/tetrisv1:${BUILD_NUMBER}'
+                    withDockerRegistry(credentialsId: 'docker') {
+
+                        sh 'docker tag chetankoshti528/tetrisv2:latest chetankoshti528/tetrisv2:${BUILD_NUMBER}'
+
+                        sh 'docker push chetankoshti528/tetrisv2:${BUILD_NUMBER}'
+
+                        sh 'docker push chetankoshti528/tetrisv2:latest'
                     }
                 }
             }
         }
-        stage("TRIVY Image Scan") {
+
+        stage('TRIVY Image Scan') {
             steps {
-                sh 'trivy image avian19/tetrisv1:${BUILD_NUMBER} > trivyimage.txt'
+                sh 'trivy image chetankoshti528/tetrisv2:${BUILD_NUMBER} > trivyimage.txt'
             }
         }
-        stage('Checkout Code') {
-            steps {
-                git branch: 'master', url: 'https://github.com/chetankoshti528/End-to-End-Kubernetes-DevSecOps-Tetris-Project.git'
-            }
-        }
-        stage('Update Deployment file') {
+
+        stage('Update Deployment File') {
+
             environment {
                 GIT_REPO_NAME = "End-to-End-Kubernetes-DevSecOps-Tetris-Project"
-                GIT_USER_NAME = "ChetanKoshti-DevOps"
+                GIT_USER_NAME = "chetankoshti528"
             }
+
             steps {
                 dir('Manifest-file') {
-                    withCredentials([string(credentialsId: 'github', variable: 'GITHUB_TOKEN')]) {
+
+                    withCredentials([
+                        string(credentialsId: 'github', variable: 'GITHUB_TOKEN')
+                    ]) {
+
                         sh '''
-                            git config user.email "chetankoshti5847@gmail.com"
-                            git config user.name "ChetanKoshti-DevOps"
-                            BUILD_NUMBER=${BUILD_NUMBER}
-                            echo $BUILD_NUMBER
-                            imageTag=$(grep -oP '(?<=tetrisv1:)[^ ]+' deployment-service.yml)
-                            echo $imageTag
-                            sed -i "s/tetrisv1:${imageTag}/tetrisv1:${BUILD_NUMBER}/" deployment-service.yml
+                            git config user.email "chetankoshti.ra@gmail.com"
+                            git config user.name "chetankoshti-DevOps"
+
+                            echo "Build Number: ${BUILD_NUMBER}"
+
+                            echo "Current Image:"
+                            grep -n "image:" deployment-service.yml
+
+                            sed -i -E "s|(tetrisv2:)[^[:space:]]+|\\1${BUILD_NUMBER}|" deployment-service.yml
+
+                            echo "Updated Image:"
+                            grep -n "image:" deployment-service.yml
+
                             git add deployment-service.yml
-                            git commit -m "Update deployment Image to version \${BUILD_NUMBER}"
-                            git push https://${GITHUB_TOKEN}@github.com/${GIT_USER_NAME}/${GIT_REPO_NAME} HEAD:master
+
+                            if git diff --cached --quiet; then
+                                echo "No changes to commit"
+                            else
+                                git commit -m "Update Tetris V2 image to version ${BUILD_NUMBER}"
+
+                                git push https://${GITHUB_TOKEN}@github.com/${GIT_USER_NAME}/${GIT_REPO_NAME}.git HEAD:master
+                            fi
                         '''
                     }
                 }
